@@ -477,8 +477,10 @@ EOTEXT
   public function run() {
     $this->console = PhutilConsole::getConsole();
 
-    // Display informational GitHub banner to all users
-    $this->displayGitHubInformationalBanner();
+    $migration = $this->getProjectGitHubMigration();
+    if ($migration === null) {
+      $this->displayGitHubInformationalBanner();
+    }
 
     // UBER CODE
     $this->uberRefProvider = new UberRefProvider(
@@ -489,7 +491,7 @@ EOTEXT
     $this->runRepositoryAPISetup();
 
     // Check if we should block diff creation and force GitHub PR usage
-    $this->checkForceGitHubPRUsage();
+    $this->checkForceGitHubPRUsage($migration);
 
     if ($this->getArgument('no-diff')) {
       $this->removeScratchFile('diff-result.json');
@@ -794,21 +796,29 @@ EOBANNER;
     $this->console->writeOut("<fg:green>%s</fg>", $banner);
   }
 
-  /**
-   * Check if we should force GitHub PR usage instead of allowing Phabricator diffs.
-   * Only affects users in the GitHub beta prompt LDAP group creating NEW diffs.
-   * Does NOT block updates to existing diffs (--update or auto-detected).
-   * Aggressively blocks new diff creation unless --force is used with exemption reason.
-   */
-  private function checkForceGitHubPRUsage() {
-    // Only enforce for GitHub beta group users
-    $gbu = new UberGitHubBetaUsersPrompt();
-    if (!$gbu->isCurrentUserInGitHubBetaUsersPromptGroup()) {
+  private function getProjectGitHubMigration() {
+    // Only the repository's .arcconfig can opt in, not user or CLI settings.
+    $mode = $this->getConfigurationManager()
+      ->getProjectConfig('uber.differential.github-migration');
+    if (!in_array($mode, array('warn', 'enforce'), true) ||
+        $this->getArgument('nointeractive') || $this->getArgument('no-diff') ||
+        $this->shouldOnlyCreateDiff() || !function_exists('posix_isatty') ||
+        !posix_isatty(STDIN) || !posix_isatty(STDERR)) {
+      return null;
+    }
+    return $mode;
+  }
+
+  private function checkForceGitHubPRUsage($migration) {
+    $enforce = $migration === 'enforce' ||
+      id(new UberGitHubBetaUsersPrompt())
+        ->isCurrentUserInGitHubBetaUsersPromptGroup();
+    if (!$enforce && $migration !== 'warn') {
       return;
     }
 
-    // Skip the check if --force flag is provided
-    if ($this->getArgument('force')) {
+    // Preserve the original LDAP prompt order for non-participating repos.
+    if ($migration === null && $this->getArgument('force')) {
       $this->promptForForceExemptionReason();
       return;
     }
@@ -852,16 +862,27 @@ EOBANNER;
       return;
     }
 
-    // Block diff creation and show GitHub PR instructions
+    if ($enforce && $this->getArgument('force')) {
+      $this->requestGitHubExemptionReason();
+      return;
+    }
+
     $this->console->writeOut(
-      "%s\n%s\n%s\n\n%s\n%s\n%s\n%s\n\n%s\n\n%s\n",
+      "%s\n%s\n%s\n\n%s\n%s\n%s\n%s\n",
       pht('⚠️  Phabricator diffs are being deprecated in favor of GitHub PRs.'),
       pht('To create a GitHub PR instead:'),
       '',
       pht('  1. Ensure you are authenticated: %s', phutil_console_format('**arh auth**')),
       pht('  2. Make your changes and commit them.'),
       pht('  3. Publish your PR: %s', phutil_console_format('**arh publish**')),
-      pht('  Documentation: %s', phutil_console_format('__%s__', 'https://p.uber.com/arh')),
+      pht('  Documentation: %s', phutil_console_format('__%s__', 'https://p.uber.com/arh'))
+    );
+    if (!$enforce) {
+      return;
+    }
+
+    $this->console->writeOut(
+      "\n%s\n\n%s\n",
       pht('If you must use Phabricator, run: %s', phutil_console_format('**arc diff --force**')),
       pht('This will prompt you for an exemption reason.')
     );
@@ -886,7 +907,10 @@ EOBANNER;
       return;
     }
 
-    // Show GitHub invitation banner first as a "last chance" invitation
+    $this->requestGitHubExemptionReason();
+  }
+
+  private function requestGitHubExemptionReason() {
     $this->displayGitHubInvitationBannerOnly();
 
     $reason_prompt = pht(
