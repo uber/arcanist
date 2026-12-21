@@ -281,6 +281,14 @@ final class ArcanistSettings extends Phobject {
           'If true, arc will query jira for issues and display it for user selection'),
         'default' => true,
       ),
+      'uber.differential.github-migration' => array(
+        'type' => 'string',
+        'help' => pht(
+          'In .arcconfig, set "warn" to recommend GitHub or "enforce" to '.
+          'require --force and a reason for new interactive revisions. '.
+          'Neither mode relaxes GitHub enforcement for enrolled users.'),
+        'default' => null,
+      ),
       'uber.differential.autoland-prompt' => array(
         'type' => 'string',
         'help' => pht('Set to default-yes / default-no for tagging change with #autoland'),

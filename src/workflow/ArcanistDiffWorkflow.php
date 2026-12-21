@@ -477,8 +477,18 @@ EOTEXT
   public function run() {
     $this->console = PhutilConsole::getConsole();
 
-    // Display informational GitHub banner to all users
-    $this->displayGitHubInformationalBanner();
+    // Opted-in repositories wait until Arc knows whether this is an update.
+    $migration = $this->getProjectGitHubMigration();
+    if ($migration !== null &&
+        ($this->getArgument('nointeractive') ||
+         !function_exists('posix_isatty') || !posix_isatty(STDIN) ||
+         !posix_isatty(STDERR))) {
+      // Keep the existing LDAP behavior outside interactive project rollouts.
+      $migration = null;
+    }
+    if ($migration === null) {
+      $this->displayGitHubInformationalBanner();
+    }
 
     // UBER CODE
     $this->uberRefProvider = new UberRefProvider(
@@ -488,8 +498,9 @@ EOTEXT
 
     $this->runRepositoryAPISetup();
 
-    // Check if we should block diff creation and force GitHub PR usage
-    $this->checkForceGitHubPRUsage();
+    if ($migration === null) {
+      $this->checkForceGitHubPRUsage();
+    }
 
     if ($this->getArgument('no-diff')) {
       $this->removeScratchFile('diff-result.json');
@@ -500,7 +511,7 @@ EOTEXT
 
     $this->runDiffSetupBasics();
 
-    $commit_message = $this->buildCommitMessage();
+    $commit_message = $this->buildCommitMessage($migration);
 
     $this->dispatchEvent(
       ArcanistEventType::TYPE_DIFF_DIDBUILDMESSAGE,
@@ -746,6 +757,40 @@ EOTEXT
     return 0;
   }
 
+  private function getProjectGitHubMigration() {
+    $copy = $this->getConfigurationManager()->getWorkingCopyIdentity();
+    if (!$copy) {
+      return null;
+    }
+    $mode = idx(
+      $copy->readProjectConfig(),
+      'uber.differential.github-migration');
+    return in_array($mode, array('warn', 'enforce'), true) ? $mode : null;
+  }
+
+  private function checkProjectGitHubMigration($mode) {
+    if ($this->isRepositoryDisabledForGitHubPrompt() ||
+        $this->areAnyChangedFilesUnderLibreleasePaths()) {
+      return;
+    }
+
+    if ($mode === 'warn' &&
+        !id(new UberGitHubBetaUsersPrompt())
+          ->isCurrentUserInGitHubBetaUsersPromptGroup()) {
+      $this->console->writeErr(
+        "%s\n",
+        pht('Warning: Use `arh publish` instead of `arc diff` for new changes '.
+          'in this repository. See https://p.uber.com/arh.'));
+      return;
+    }
+
+    if ($this->getArgument('force')) {
+      $this->requestGitHubExemptionReason();
+      return;
+    }
+    $this->abortForGitHubPR();
+  }
+
   /**
    * Display an informational GitHub migration banner to all users.
    * This is non-blocking and serves as a notice that we're moving to GitHub.
@@ -852,10 +897,14 @@ EOBANNER;
       return;
     }
 
-    // Block diff creation and show GitHub PR instructions
+    $this->abortForGitHubPR();
+  }
+
+  private function abortForGitHubPR() {
     $this->console->writeOut(
       "%s\n%s\n%s\n\n%s\n%s\n%s\n%s\n\n%s\n\n%s\n",
-      pht('⚠️  Phabricator diffs are being deprecated in favor of GitHub PRs.'),
+      pht("\xE2\x9A\xA0\xEF\xB8\x8F  ".
+        'Phabricator diffs are being deprecated in favor of GitHub PRs.'),
       pht('To create a GitHub PR instead:'),
       '',
       pht('  1. Ensure you are authenticated: %s', phutil_console_format('**arh auth**')),
@@ -886,7 +935,10 @@ EOBANNER;
       return;
     }
 
-    // Show GitHub invitation banner first as a "last chance" invitation
+    $this->requestGitHubExemptionReason();
+  }
+
+  private function requestGitHubExemptionReason() {
     $this->displayGitHubInvitationBannerOnly();
 
     $reason_prompt = pht(
@@ -2006,7 +2058,7 @@ EOBANNER;
   /**
    * @task message
    */
-  private function buildCommitMessage() {
+  private function buildCommitMessage($migration) {
     if ($this->getArgument('preview') || $this->getArgument('only')) {
       return null;
     }
@@ -2017,14 +2069,15 @@ EOBANNER;
     $is_message = $this->getArgument('use-commit-message');
     $is_verbatim = $this->getArgument('verbatim');
 
-    if ($is_message) {
-      return $this->getCommitMessageFromCommit($is_message);
+    if ($is_message || $is_verbatim) {
+      $message = $is_message
+        ? $this->getCommitMessageFromCommit($is_message)
+        : $this->getCommitMessageFromUser();
+      if ($migration !== null && !$is_update && !$message->getRevisionID()) {
+        $this->checkProjectGitHubMigration($migration);
+      }
+      return $message;
     }
-
-    if ($is_verbatim) {
-      return $this->getCommitMessageFromUser();
-    }
-
 
     $revision = null;
     if (!$is_raw && !$is_create && !$is_update) {
@@ -2054,10 +2107,16 @@ EOBANNER;
     if ($is_create) {
       $message_file = $this->getArgument('message-file');
       if ($message_file) {
-        return $this->getCommitMessageFromFile($message_file);
-      } else {
-        return $this->getCommitMessageFromUser();
+        $message = $this->getCommitMessageFromFile($message_file);
+        if ($migration !== null && !$message->getRevisionID()) {
+          $this->checkProjectGitHubMigration($migration);
+        }
+        return $message;
       }
+      if ($migration !== null) {
+        $this->checkProjectGitHubMigration($migration);
+      }
+      return $this->getCommitMessageFromUser();
     } else if ($is_update) {
       $revision_id = $this->normalizeRevisionID($is_update);
       if (!is_numeric($revision_id)) {
@@ -3602,7 +3661,7 @@ EOBANNER;
       }
     }
 
-    $printed = [];
+    $printed = array();
     foreach ($files as $key => $file) {
       $spec = $need_upload[$key];
       $phid = $file->getPHID();
