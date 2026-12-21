@@ -490,13 +490,8 @@ EOTEXT
 
     $this->runRepositoryAPISetup();
 
-    // A supplied message can identify an update outside the working copy.
-    $defer_prompt = $migration !== null &&
-      ($this->getArgument('message-file') || $this->getArgument('verbatim') ||
-       $this->getArgument('use-commit-message'));
-    if (!$defer_prompt) {
-      $this->checkForceGitHubPRUsage($migration);
-    }
+    // Check if we should block diff creation and force GitHub PR usage
+    $this->checkForceGitHubPRUsage($migration);
 
     if ($this->getArgument('no-diff')) {
       $this->removeScratchFile('diff-result.json');
@@ -508,9 +503,6 @@ EOTEXT
     $this->runDiffSetupBasics();
 
     $commit_message = $this->buildCommitMessage();
-    if ($defer_prompt && $commit_message && !$commit_message->getRevisionID()) {
-      $this->checkForceGitHubPRUsage($migration);
-    }
 
     $this->dispatchEvent(
       ArcanistEventType::TYPE_DIFF_DIDBUILDMESSAGE,
@@ -847,8 +839,7 @@ EOBANNER;
         ));
       
       // Skip if there are existing open revisions (will be an update)
-      if (!empty($revisions) &&
-          ($migration === null || !$this->getArgument('create'))) {
+      if (!empty($revisions)) {
         return;
       }
     } catch (Exception $ex) {
