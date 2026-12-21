@@ -862,28 +862,27 @@ EOBANNER;
       return;
     }
 
-    if (!$enforce) {
-      $this->console->writeErr(
-        "%s\n",
-        pht('Warning: Use `arh publish` instead of `arc diff` for new changes '.
-          'in this repository. See https://p.uber.com/arh.'));
-      return;
-    }
-    if ($this->getArgument('force')) {
+    if ($enforce && $this->getArgument('force')) {
       $this->requestGitHubExemptionReason();
       return;
     }
 
-    // Block diff creation and show GitHub PR instructions
     $this->console->writeOut(
-      "%s\n%s\n%s\n\n%s\n%s\n%s\n%s\n\n%s\n\n%s\n",
+      "%s\n%s\n%s\n\n%s\n%s\n%s\n%s\n",
       pht('⚠️  Phabricator diffs are being deprecated in favor of GitHub PRs.'),
       pht('To create a GitHub PR instead:'),
       '',
       pht('  1. Ensure you are authenticated: %s', phutil_console_format('**arh auth**')),
       pht('  2. Make your changes and commit them.'),
       pht('  3. Publish your PR: %s', phutil_console_format('**arh publish**')),
-      pht('  Documentation: %s', phutil_console_format('__%s__', 'https://p.uber.com/arh')),
+      pht('  Documentation: %s', phutil_console_format('__%s__', 'https://p.uber.com/arh'))
+    );
+    if (!$enforce) {
+      return;
+    }
+
+    $this->console->writeOut(
+      "\n%s\n\n%s\n",
       pht('If you must use Phabricator, run: %s', phutil_console_format('**arc diff --force**')),
       pht('This will prompt you for an exemption reason.')
     );
